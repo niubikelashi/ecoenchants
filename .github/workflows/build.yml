@@ -28,6 +28,31 @@ jobs:
           java-version: '25'
           distribution: 'temurin'
 
+      - name: 兜底：强制修复插件仓库解析（解决 libreforge 插件加载失败）
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/plugin-repo-fix.gradle.kts << 'EOF'
+          // 全局强制注入 Auxilor 插件仓库，确保 libreforge 插件能正常下载
+          settingsEvaluated {
+              pluginManagement {
+                  repositories {
+                      // 优先官方私有仓库，保证插件版本与项目匹配
+                      maven("https://repo.auxilor.io/repository/maven-public/")
+                      gradlePluginPortal()
+                      mavenCentral()
+                  }
+              }
+          }
+
+          // 全局项目依赖仓库兜底
+          allprojects {
+              repositories {
+                  maven("https://repo.auxilor.io/repository/maven-public/")
+                  mavenCentral()
+              }
+          }
+          EOF
+
       - name: Cache Gradle Dependencies
         uses: actions/cache@v4
         with:
@@ -51,7 +76,7 @@ jobs:
       - name: 自动定位主插件并校验可用性
         id: find_jar
         run: |
-          # 过滤掉源码包、文档包、shadow 全量包，找体积最大的有效插件包
+          # 过滤掉源码包、文档包、shadow 全量包，选取体积最大的有效插件包
           JAR_FILE=$(find ecoenchants-src -path "*/build/libs/*.jar" -type f \
             ! -name "*sources*" \
             ! -name "*javadoc*" \
@@ -66,16 +91,16 @@ jobs:
           echo "定位到主插件 JAR: $JAR_FILE"
           echo "文件大小：$(ls -lh $JAR_FILE | awk '{print $5}')"
 
-          # 校验是否包含 Libreforge 内嵌结构（可用的核心标志）
+          # 核心校验：检查是否包含 Libreforge 内嵌目录（可用的必要条件）
           echo "=== 检查内嵌 Libreforge 结构 ==="
           if unzip -l "$JAR_FILE" | grep -qi "META-INF/libreforge"; then
             echo "✅ 检测到内嵌 Libreforge，产物可用"
           else
-            echo "❌ 未检测到内嵌 Libreforge，产物无法正常启动"
+            echo "❌ 未检测到内嵌 Libreforge，插件将无法启动"
             exit 1
           fi
 
-          # 将路径写入环境变量供后续步骤使用
+          # 将路径写入环境变量供发布步骤使用
           echo "PLUGIN_JAR=$JAR_FILE" >> $GITHUB_ENV
 
       - name: Set build tag
