@@ -19,12 +19,8 @@ jobs:
       - name: Checkout Current Repository
         uses: actions/checkout@v4
 
-      # 核心修复：分支名从 main 改为 master
       - name: Clone EcoEnchants
         run: git clone --branch master https://github.com/Auxilor/EcoEnchants.git ecoenchants-src
-
-      - name: Print Directory Tree
-        run: ls -la && ls -la ecoenchants-src
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -38,19 +34,23 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('ecoeenchants-src/gradle/libs.versions.toml') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('ecoeenchants-src/**/*.gradle.kts', 'ecoeenchants-src/gradle.properties') }}
           restore-keys: ${{ runner.os }}-gradle-
 
-      - name: Build EcoEnchants Plugin with Gradle
+      - name: Build All Modules
         working-directory: ecoenchants-src
-        run: ./gradlew clean build -x test
+        run: ./gradlew clean build -x test --no-daemon
+
+      - name: Locate Valid JARs
+        run: find ecoenchants-src -name "*.jar" -path "*/build/libs/*" | grep -v sources | grep -v javadoc
 
       - name: Set build tag
         id: set_tag
         run: |
           DATE=$(date +'%y%m%d-%H%M')
-          echo "TAG_NAME=ecoenchants-build-$DATE" >> $GITHUB_ENV
-          echo "Generated Tag: ${{ env.TAG_NAME }}"
+          TAG_NAME="ecoenchants-build-$DATE"
+          echo "TAG_NAME=$TAG_NAME" >> $GITHUB_ENV
+          echo "Generated Tag: $TAG_NAME"
 
       - name: Auto Release
         uses: softprops/action-gh-release@v2
@@ -59,4 +59,6 @@ jobs:
         with:
           tag_name: ${{ env.TAG_NAME }}
           prerelease: false
-          files: ecoenchants-src/build/libs/*.jar
+          files: |
+            ecoenchants-src/lib/build/libs/*.jar
+            ecoenchants-src/eco-core/core-plugin/build/libs/*.jar
