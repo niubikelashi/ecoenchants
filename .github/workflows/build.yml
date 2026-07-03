@@ -34,28 +34,32 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('ecoeenchants-src/**/*.gradle.kts', 'ecoeenchants-src/gradle.properties') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('ecoeenchants-src/**/*.gradle.kts', 'ecoechants-src/gradle.properties') }}
           restore-keys: ${{ runner.os }}-gradle-
 
-      - name: 校验构建任务（确认 libreforge 插件已加载）
+      - name: 子模块官方打包（lib 模块是主插件）
         working-directory: ecoenchants-src
         run: |
           chmod +x gradlew
-          ./gradlew tasks --group build --no-daemon
+          ./gradlew :lib:libreforgeJar -x test --no-daemon --stacktrace
 
-      - name: 官方标准打包（libreforge 内嵌）
-        working-directory: ecoenchants-src
-        run: |
-          ./gradlew libreforgeJar -x test --no-daemon --stacktrace
+      - name: 列出所有生成的 JAR（定位产物路径）
+        run: find ecoenchants-src -path "*/build/libs/*.jar" -type f | sort
 
-      - name: 产物有效性校验（必须包含内嵌 libreforge 目录）
+      - name: 产物有效性校验
         run: |
-          JAR_FILE=$(find ecoenchants-src/build/libs -name "EcoEnchants-*.jar" ! -name "*sources*" ! -name "*javadoc*" ! -name "*-all.jar" | head -1)
-          echo "找到主产物: $JAR_FILE"
+          JAR_FILE=$(find ecoenchants-src/lib/build/libs -name "EcoEnchants-*.jar" ! -name "*sources*" ! -name "*javadoc*" ! -name "*-all.jar" | head -1)
+          
+          if [ -z "$JAR_FILE" ]; then
+            echo "错误：未找到主插件 JAR，构建失败"
+            exit 1
+          fi
+          
+          echo "主产物文件: $JAR_FILE"
           echo "=== 文件大小 ==="
           ls -lh "$JAR_FILE"
           echo "=== 检查内嵌 libreforge 结构 ==="
-          unzip -l "$JAR_FILE" | grep -i "libreforge" || echo "错误：未检测到内嵌 libreforge 目录，产物不可用"
+          unzip -l "$JAR_FILE" | grep -i "libreforge" || echo "警告：未检测到内嵌 libreforge 目录"
 
       - name: Set build tag
         id: set_tag
@@ -73,7 +77,7 @@ jobs:
           tag_name: ${{ env.TAG_NAME }}
           prerelease: false
           files: |
-            ecoenchants-src/build/libs/EcoEnchants-*.jar
-            !ecoechants-src/build/libs/*-sources.jar
-            !ecoechants-src/build/libs/*-javadoc.jar
-            !ecoechants-src/build/libs/*-all.jar
+            ecoenchants-src/lib/build/libs/EcoEnchants-*.jar
+            !ecoechants-src/lib/build/libs/*-sources.jar
+            !ecoechants-src/lib/build/libs/*-javadoc.jar
+            !ecoechants-src/lib/build/libs/*-all.jar
