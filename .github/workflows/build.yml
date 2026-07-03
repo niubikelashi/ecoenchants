@@ -28,23 +28,19 @@ jobs:
           java-version: '25'
           distribution: 'temurin'
 
-      - name: 兜底：强制修复插件仓库解析（解决 libreforge 插件加载失败）
+      - name: 兜底：强制修复插件仓库解析
         run: |
           mkdir -p ~/.gradle/init.d
           cat > ~/.gradle/init.d/plugin-repo-fix.gradle.kts << 'EOF'
-          // 全局强制注入 Auxilor 插件仓库，确保 libreforge 插件能正常下载
           settingsEvaluated {
               pluginManagement {
                   repositories {
-                      // 优先官方私有仓库，保证插件版本与项目匹配
                       maven("https://repo.auxilor.io/repository/maven-public/")
                       gradlePluginPortal()
                       mavenCentral()
                   }
               }
           }
-
-          // 全局项目依赖仓库兜底
           allprojects {
               repositories {
                   maven("https://repo.auxilor.io/repository/maven-public/")
@@ -68,40 +64,44 @@ jobs:
           chmod +x gradlew
           ./gradlew clean build -x test --no-daemon --stacktrace
 
-      - name: 全局列出所有生成的 JAR（定位产物）
+      - name: 全局列出所有生成的 JAR
         run: |
-          echo "=== 所有生成的 JAR 文件 ==="
+          echo "=== 所有生成的 JAR 文件（按大小排序） ==="
           find ecoenchants-src -path "*/build/libs/*.jar" -type f -exec ls -lh {} \; | sort -k5 -hr
 
-      - name: 自动定位主插件并校验可用性
+      - name: 精准定位主插件（自动检测 Libreforge 内嵌）
         id: find_jar
         run: |
-          # 过滤掉源码包、文档包、shadow 全量包，选取体积最大的有效插件包
-          JAR_FILE=$(find ecoenchants-src -path "*/build/libs/*.jar" -type f \
+          FOUND_JAR=""
+          
+          # 遍历所有非源码、非文档、非NMS适配的JAR，逐个检查 Libreforge 内嵌结构
+          for JAR in $(find ecoenchants-src -path "*/build/libs/*.jar" -type f \
+            ! -path "*/core-nms/*" \
             ! -name "*sources*" \
             ! -name "*javadoc*" \
-            ! -name "*-all.jar" \
-            -exec ls -S {} + | head -1)
+            ! -name "*-all.jar" | sort); do
+            
+            echo "正在检查: $JAR"
+            if unzip -l "$JAR" | grep -qi "META-INF/libreforge"; then
+              echo "✅ 找到有效主插件: $JAR"
+              FOUND_JAR="$JAR"
+              break
+            fi
+          done
 
-          if [ -z "$JAR_FILE" ]; then
-            echo "错误：未找到任何有效插件 JAR"
+          if [ -z "$FOUND_JAR" ]; then
+            echo "❌ 错误：所有模块中均未找到包含内嵌 Libreforge 的有效插件 JAR"
+            echo "=== 所有候选 JAR 的内部结构预览 ==="
+            for JAR in $(find ecoenchants-src -path "*/build/libs/*.jar" -type f ! -path "*/core-nms/*" ! -name "*sources*" ! -name "*javadoc*" ! -name "*-all.jar"); do
+              echo "--- $JAR ---"
+              unzip -l "$JAR" | head -20
+              echo ""
+            done
             exit 1
           fi
 
-          echo "定位到主插件 JAR: $JAR_FILE"
-          echo "文件大小：$(ls -lh $JAR_FILE | awk '{print $5}')"
-
-          # 核心校验：检查是否包含 Libreforge 内嵌目录（可用的必要条件）
-          echo "=== 检查内嵌 Libreforge 结构 ==="
-          if unzip -l "$JAR_FILE" | grep -qi "META-INF/libreforge"; then
-            echo "✅ 检测到内嵌 Libreforge，产物可用"
-          else
-            echo "❌ 未检测到内嵌 Libreforge，插件将无法启动"
-            exit 1
-          fi
-
-          # 将路径写入环境变量供发布步骤使用
-          echo "PLUGIN_JAR=$JAR_FILE" >> $GITHUB_ENV
+          echo "文件大小：$(ls -lh $FOUND_JAR | awk '{print $5}')"
+          echo "PLUGIN_JAR=$FOUND_JAR" >> $GITHUB_ENV
 
       - name: Set build tag
         id: set_tag
