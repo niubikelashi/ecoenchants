@@ -28,26 +28,17 @@ jobs:
           java-version: '25'
           distribution: 'temurin'
 
-      - name: 兜底：强制修复插件仓库解析
+      - name: 注入官方仓库（插件解析前生效，解决libreforge插件不工作）
+        working-directory: ecoenchants-src
         run: |
-          mkdir -p ~/.gradle/init.d
-          cat > ~/.gradle/init.d/plugin-repo-fix.gradle.kts << 'EOF'
-          settingsEvaluated {
-              pluginManagement {
-                  repositories {
-                      maven("https://repo.auxilor.io/repository/maven-public/")
-                      gradlePluginPortal()
-                      mavenCentral()
-                  }
-              }
-          }
-          allprojects {
-              repositories {
-                  maven("https://repo.auxilor.io/repository/maven-public/")
-                  mavenCentral()
-              }
-          }
-          EOF
+          # 在 settings.gradle.kts 原有 pluginManagement 中插入 Auxilor 仓库（最顶部，优先生效）
+          sed -i '/pluginManagement {/,/repositories {/ s/repositories {/repositories {\n                maven("https:\/\/repo.auxilor.io\/repository\/maven-public\/")/}' settings.gradle.kts
+
+          # 在所有项目仓库中追加 Auxilor 官方源
+          sed -i '1i allprojects {\n    repositories {\n        maven("https:\/\/repo.auxilor.io\/repository\/maven-public\/")\n    }\n}\n' build.gradle.kts
+
+          echo "=== 校验修改后的 settings.gradle.kts ==="
+          grep -A5 "pluginManagement" settings.gradle.kts | head -10
 
       - name: Cache Gradle Dependencies
         uses: actions/cache@v4
@@ -58,44 +49,48 @@ jobs:
           key: ${{ runner.os }}-gradle-${{ hashFiles('ecoeenchants-src/**/*.gradle.kts', 'ecoechants-src/gradle.properties') }}
           restore-keys: ${{ runner.os }}-gradle-
 
-      - name: 全量构建所有模块
+      - name: 查看可用构建任务（确认libreforge插件已加载）
         working-directory: ecoenchants-src
         run: |
           chmod +x gradlew
+          ./gradlew tasks --group build --no-daemon
+
+      - name: 全量构建（触发libreforge内嵌打包）
+        working-directory: ecoenchants-src
+        run: |
           ./gradlew clean build -x test --no-daemon --stacktrace
 
-      - name: 全局列出所有生成的 JAR
+      - name: 全局列出所有 JAR 产物
         run: |
-          echo "=== 所有生成的 JAR 文件（按大小排序） ==="
+          echo "=== 所有生成的 JAR（按大小排序） ==="
           find ecoenchants-src -path "*/build/libs/*.jar" -type f -exec ls -lh {} \; | sort -k5 -hr
 
-      - name: 精准定位主插件（自动检测 Libreforge 内嵌）
+      - name: 精准定位可用主插件（校验Libreforge内嵌）
         id: find_jar
         run: |
           FOUND_JAR=""
           
-          # 遍历所有非源码、非文档、非NMS适配的JAR，逐个检查 Libreforge 内嵌结构
+          # 排除NMS适配包、源码、文档、普通shadow包，逐个校验内嵌结构
           for JAR in $(find ecoenchants-src -path "*/build/libs/*.jar" -type f \
             ! -path "*/core-nms/*" \
             ! -name "*sources*" \
             ! -name "*javadoc*" \
             ! -name "*-all.jar" | sort); do
             
-            echo "正在检查: $JAR"
+            echo "检查: $JAR"
             if unzip -l "$JAR" | grep -qi "META-INF/libreforge"; then
-              echo "✅ 找到有效主插件: $JAR"
+              echo "✅ 找到有效插件: $JAR"
               FOUND_JAR="$JAR"
               break
             fi
           done
 
           if [ -z "$FOUND_JAR" ]; then
-            echo "❌ 错误：所有模块中均未找到包含内嵌 Libreforge 的有效插件 JAR"
-            echo "=== 所有候选 JAR 的内部结构预览 ==="
-            for JAR in $(find ecoenchants-src -path "*/build/libs/*.jar" -type f ! -path "*/core-nms/*" ! -name "*sources*" ! -name "*javadoc*" ! -name "*-all.jar"); do
+            echo "❌ 未找到带内嵌Libreforge的有效插件"
+            echo "=== 所有候选JAR的META-INF目录 ==="
+            for JAR in $(find ecoenchants-src -path "*/build/libs/*.jar" -type f ! -path "*/core-nms/*" ! -name "*sources*" ! -name "*javadoc*"); do
               echo "--- $JAR ---"
-              unzip -l "$JAR" | head -20
-              echo ""
+              unzip -l "$JAR" | grep "META-INF/" || true
             done
             exit 1
           fi
