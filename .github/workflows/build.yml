@@ -28,23 +28,52 @@ jobs:
           java-version: '25'
           distribution: 'temurin'
 
+      - name: Inject Maven Mirror (解决 Auxilor 仓库访问失败)
+        working-directory: ecoenchants-src
+        run: |
+          cat >> settings.gradle.kts << 'EOF'
+          pluginManagement {
+              repositories {
+                  maven("https://maven.aliyun.com/repository/gradle-plugin")
+                  maven("https://repo.auxilor.io/repository/maven-public/")
+                  gradlePluginPortal()
+              }
+          }
+          EOF
+
+          cat >> build.gradle.kts << 'EOF'
+          allprojects {
+              repositories {
+                  maven("https://maven.aliyun.com/repository/public") { isContent { it.group != "com.willfp" } }
+                  maven("https://repo.auxilor.io/repository/maven-public/")
+                  mavenCentral()
+              }
+          }
+          EOF
+
       - name: Cache Gradle Dependencies
         uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('ecoechants-src/**/*.gradle.kts', 'ecoechants-src/gradle.properties') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('ecoeenchants-src/**/*.gradle.kts', 'ecoeenchants-src/gradle.properties') }}
           restore-keys: ${{ runner.os }}-gradle-
 
-      - name: Build Plugin with Official Task
+      - name: Build Full Plugin (官方标准流程)
         working-directory: ecoenchants-src
         run: |
           chmod +x gradlew
-          ./gradlew libreforgeJar -x test --no-daemon
+          ./gradlew clean build -x test --no-daemon --stacktrace
 
-      - name: List All Generated JARs (产物校验)
-        run: find ecoenchants-src/build/libs -name "*.jar" -type f | sort
+      - name: 产物有效性校验 (确认 libreforge 已内嵌)
+        run: |
+          JAR_FILE=$(find ecoenchants-src/build/libs -name "EcoEnchants-*.jar" ! -name "*sources*" ! -name "*javadoc*" | head -1)
+          echo "找到主产物: $JAR_FILE"
+          echo "=== 检查是否包含 libreforge 内嵌 ==="
+          unzip -l "$JAR_FILE" | grep -i libreforge || echo "警告: 未找到内嵌 libreforge"
+          echo "=== JAR 大小 ==="
+          ls -lh "$JAR_FILE"
 
       - name: Set build tag
         id: set_tag
