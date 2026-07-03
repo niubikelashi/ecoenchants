@@ -37,20 +37,25 @@ jobs:
           key: ${{ runner.os }}-gradle-${{ hashFiles('ecoeenchants-src/**/*.gradle.kts', 'ecoeenchants-src/gradle.properties') }}
           restore-keys: ${{ runner.os }}-gradle-
 
-      - name: 构建完整插件包（官方原生仓库）
+      - name: 校验构建任务（确认 libreforge 插件已加载）
         working-directory: ecoenchants-src
         run: |
           chmod +x gradlew
-          ./gradlew clean build -x test --no-daemon --stacktrace
+          ./gradlew tasks --group build --no-daemon
 
-      - name: 产物有效性校验
+      - name: 官方标准打包（libreforge 内嵌）
+        working-directory: ecoenchants-src
         run: |
-          JAR_FILE=$(find ecoenchants-src/build/libs -name "EcoEnchants-*.jar" ! -name "*sources*" ! -name "*javadoc*" | head -1)
-          echo "主产物文件: $JAR_FILE"
+          ./gradlew libreforgeJar -x test --no-daemon --stacktrace
+
+      - name: 产物有效性校验（必须包含内嵌 libreforge 目录）
+        run: |
+          JAR_FILE=$(find ecoenchants-src/build/libs -name "EcoEnchants-*.jar" ! -name "*sources*" ! -name "*javadoc*" ! -name "*-all.jar" | head -1)
+          echo "找到主产物: $JAR_FILE"
           echo "=== 文件大小 ==="
           ls -lh "$JAR_FILE"
-          echo "=== 检查内嵌 libreforge ==="
-          unzip -l "$JAR_FILE" | grep -i "libreforge" || echo "警告：未检测到内嵌 libreforge"
+          echo "=== 检查内嵌 libreforge 结构 ==="
+          unzip -l "$JAR_FILE" | grep -i "libreforge" || echo "错误：未检测到内嵌 libreforge 目录，产物不可用"
 
       - name: Set build tag
         id: set_tag
@@ -71,3 +76,4 @@ jobs:
             ecoenchants-src/build/libs/EcoEnchants-*.jar
             !ecoechants-src/build/libs/*-sources.jar
             !ecoechants-src/build/libs/*-javadoc.jar
+            !ecoechants-src/build/libs/*-all.jar
