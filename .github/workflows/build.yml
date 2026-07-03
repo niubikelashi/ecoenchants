@@ -28,21 +28,23 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
-      - name: Cache Gradle Wrapper & Dependencies
+      - name: Cache Gradle Dependencies
         uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('ecoeenchants-src/**/*.gradle.kts', 'ecoeenchants-src/gradle.properties') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('ecoechants-src/**/*.gradle.kts', 'ecoechants-src/gradle.properties') }}
           restore-keys: ${{ runner.os }}-gradle-
 
-      - name: Build All Modules
+      - name: Build Plugin with ShadowJar
         working-directory: ecoenchants-src
-        run: ./gradlew clean build -x test --no-daemon
+        run: |
+          chmod +x gradlew
+          ./gradlew shadowJar -x test --no-daemon
 
-      - name: Locate Valid JARs
-        run: find ecoenchants-src -name "*.jar" -path "*/build/libs/*" | grep -v sources | grep -v javadoc
+      - name: List all generated JARs (产物确认)
+        run: find ecoenchants-src -path "*/build/libs/*.jar" -type f | sort
 
       - name: Set build tag
         id: set_tag
@@ -60,5 +62,4 @@ jobs:
           tag_name: ${{ env.TAG_NAME }}
           prerelease: false
           files: |
-            ecoenchants-src/lib/build/libs/*.jar
-            ecoenchants-src/eco-core/core-plugin/build/libs/*.jar
+            ecoenchants-src/lib/build/libs/*-all.jar
