@@ -1,72 +1,36 @@
-# 在你的仓库中创建： .github/workflows/sync-upstream-build.yml
-name: Sync upstream build artifacts
-
+name: Auto Build EcoEnchants Upstream
+# 定时触发：每天凌晨2点自动拉取上游构建；也支持手动点击运行
 on:
-  workflow_dispatch: {}
-  # 你也可以开启自动触发，例如每次 push 到 main 时：
-  # push:
-  #   branches: [ "main", "master" ]
-
-permissions:
-  contents: write    # 需要写权限来创建分支 / PR
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch: # 手动触发按钮
 
 jobs:
-  build-and-sync:
+  build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout this repository (workspace)
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Checkout upstream repo (Auxilor/EcoEnchants)
+      - name: 拉取上游完整源码
         uses: actions/checkout@v4
         with:
           repository: Auxilor/EcoEnchants
-          path: upstream
-          # 如果上游默认分支不是 master，请改为对应分支名（如 main）
-          ref: master
+          fetch-depth: 0 # 完整拉取所有分支/提交，保证源码完整
 
-      - name: Set up JDK 25
+      - name: 配置 JDK 21（EcoEnchants 新版依赖Java21）
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
-          java-version: '25'
+          java-version: '21'
+          distribution: 'graalvm'
+          cache: gradle
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Gradle 构建完整插件Jar
+        run: ./gradlew clean build --no-daemon
 
-      - name: Build upstream project
-        working-directory: upstream
-        run: |
-          chmod +x ./gradlew || true
-          ./gradlew build --no-daemon --console=plain --full-stacktrace
-
-      - name: Collect build artifacts
-        id: collect
-        run: |
-          # 获取上游的 commit SHA 以便记录/说明
-          UPSTREAM_SHA=$(git -C upstream rev-parse --short HEAD)
-          echo "UPSTREAM_SHA=$UPSTREAM_SHA" >> $GITHUB_OUTPUT
-
-          # 目标目录（会被提交到你的仓库）
-          mkdir -p upstream-artifacts
-          # 复制 jar（根据上游构建输出路径调整）
-          cp upstream/build/libs/*.jar upstream-artifacts/ || echo "No jars found (build may have failed or path differs)"
-
-      - name: Create pull request with artifacts
-        uses: peter-evans/create-pull-request@v5
+      - name: 上传完整构建产物（所有生成文件）
+        uses: actions/upload-artifact@v4
         with:
-          # 使用自动生成的 GITHUB_TOKEN（已在 permissions 里授权）
-          token: ${{ secrets.GITHUB_TOKEN }}
-          commit-message: "chore: update upstream artifacts from Auxilor/EcoEnchants@${{ steps.collect.outputs.UPSTREAM_SHA }}"
-          branch: artifacts/upstream
-          title: "Update upstream build artifacts"
-          body: |
-            自动同步上游构建产物。
-            上游仓库: Auxilor/EcoEnchants
-            上游 commit: ${{ steps.collect.outputs.UPSTREAM_SHA }}
-          base: main
-          # 如果你的默认分支不是 main，请改 base 为 master 或其它
-          # path: ''  # 可选，限制修改的路径
+          name: EcoEnchants-Full-Build
+          path: |
+            build/libs/*.jar
+            build/reports/
+            build/libs/
+          retention-days: 30 # 产物保留30天，随时下载完整文件
