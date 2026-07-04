@@ -19,8 +19,21 @@ jobs:
       - name: Checkout Current Repository
         uses: actions/checkout@v4
 
-      - name: Clone EcoEnchants
+      - name: 克隆 EcoEnchants 源码
         run: git clone --branch master https://github.com/Auxilor/EcoEnchants.git ecoenchants-src
+
+      - name: 克隆 libreforge 源码（本地复合构建，彻底绕过远程仓库）
+        run: git clone --branch master https://github.com/Auxilor/libreforge.git libreforge-src
+
+      - name: 配置复合构建（将 libreforge 源码作为本地依赖）
+        run: |
+          # 在 EcoEnchants 配置中引入 libreforge 源码构建
+          echo "" >> ecoenchants-src/settings.gradle.kts
+          echo "// 本地复合构建：使用 libreforge 源码，替代远程仓库" >> ecoenchants-src/settings.gradle.kts
+          echo "includeBuild(\"../libreforge-src\")" >> ecoenchants-src/settings.gradle.kts
+
+          echo "=== 校验配置文件末尾 ==="
+          tail -5 ecoenchants-src/settings.gradle.kts
 
       - name: Set up JDK 25
         uses: actions/setup-java@v4
@@ -28,47 +41,19 @@ jobs:
           java-version: '25'
           distribution: 'temurin'
 
-      - name: 注入官方插件仓库（确保 libreforge 插件正常加载）
-        run: |
-          mkdir -p ~/.gradle/init.d
-          cat > ~/.gradle/init.d/auxilor-repo.gradle << 'EOF'
-          beforeSettings { settings ->
-              settings.pluginManagement.repositories {
-                  maven { url = "https://repo.auxilor.io/repository/maven-public/" }
-                  gradlePluginPortal()
-                  mavenCentral()
-              }
-          }
-          allprojects {
-              repositories {
-                  maven { url = "https://repo.auxilor.io/repository/maven-public/" }
-                  mavenCentral()
-              }
-          }
-          EOF
-
       - name: Cache Gradle Dependencies
         uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('ecoeenchants-src/**/*.gradle.kts', 'ecoechants-src/gradle.properties') }}
-          restore-keys: ${{ runner.os }}-gradle-
+          key: ${{ runner.os }}-gradle-composite-${{ hashFiles('ecoeenchants-src/**/*.gradle.kts', 'libreforge-src/**/*.gradle.kts') }}
+          restore-keys: ${{ runner.os }}-gradle-composite-
 
-      - name: 诊断：列出所有子模块与构建任务
+      - name: 全量构建（复合构建自动包含 libreforge 插件与依赖）
         working-directory: ecoenchants-src
         run: |
           chmod +x gradlew
-          echo "=== 所有子模块 ==="
-          ./gradlew projects --no-daemon
-          echo ""
-          echo "=== 构建组任务 ==="
-          ./gradlew tasks --group build --no-daemon
-
-      - name: 全量标准构建
-        working-directory: ecoenchants-src
-        run: |
           ./gradlew clean build -x test --no-daemon --stacktrace
 
       - name: 全局列出所有 JAR 产物
@@ -76,36 +61,43 @@ jobs:
           echo "=== 所有生成的 JAR（按大小排序） ==="
           find ecoenchants-src -path "*/build/libs/*.jar" -type f -exec ls -lh {} \; | sort -k5 -hr
 
-      - name: 精准定位主插件（通过 plugin.yml 识别有效插件包）
+      - name: 定位有效主插件（通过 plugin.yml 识别）
         id: find_jar
         run: |
           FOUND_JAR=""
           
-          # 遍历所有非源码/文档JAR，找到包含 plugin.yml 的即为可运行插件
-          for JAR in $(find ecoenchants-src -path "*/build/libs/*.jar" -type f \
+          # 优先检查 lib 模块（重构版主插件）
+          for JAR in $(find ecoenchants-src/lib/build/libs -name "*.jar" -type f \
             ! -name "*sources*" \
-            ! -name "*javadoc*" | sort); do
-            
+            ! -name "*javadoc*" 2>/dev/null | sort -r); do
             if unzip -l "$JAR" | grep -q "plugin.yml"; then
-              echo "✅ 找到可运行插件: $JAR"
+              echo "✅ 在 lib 模块找到有效插件: $JAR"
               FOUND_JAR="$JAR"
               break
             fi
           done
 
+          # lib 模块未找到则全局搜索
           if [ -z "$FOUND_JAR" ]; then
-            echo "❌ 未找到包含 plugin.yml 的有效插件 JAR"
-            echo "=== 候选 JAR 根目录内容 ==="
-            for JAR in $(find ecoenchants-src -path "*/build/libs/*.jar" -type f ! -name "*sources*" ! -name "*javadoc*"); do
-              echo "--- $JAR ---"
-              unzip -l "$JAR" | head -15
-              echo ""
+            for JAR in $(find ecoenchants-src -path "*/build/libs/*.jar" -type f \
+              ! -path "*/core-nms/*" \
+              ! -name "*sources*" \
+              ! -name "*javadoc*" | sort -r); do
+              if unzip -l "$JAR" | grep -q "plugin.yml"; then
+                echo "✅ 找到有效插件: $JAR"
+                FOUND_JAR="$JAR"
+                break
+              fi
             done
+          fi
+
+          if [ -z "$FOUND_JAR" ]; then
+            echo "❌ 未找到包含 plugin.yml 的有效插件"
             exit 1
           fi
 
           echo "文件大小：$(ls -lh $FOUND_JAR | awk '{print $5}')"
-          echo "=== 插件基本信息 ==="
+          echo "=== 插件信息（plugin.yml 摘要） ==="
           unzip -p "$FOUND_JAR" plugin.yml | head -20
           echo "PLUGIN_JAR=$FOUND_JAR" >> $GITHUB_ENV
 
