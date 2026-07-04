@@ -1,10 +1,14 @@
+# 在你的仓库中创建： .github/workflows/sync-upstream-build.yml
 name: Sync upstream build artifacts
 
 on:
   workflow_dispatch: {}
+  # 你也可以开启自动触发，例如每次 push 到 main 时：
+  # push:
+  #   branches: [ "main", "master" ]
 
 permissions:
-  contents: write
+  contents: write    # 需要写权限来创建分支 / PR
 
 jobs:
   build-and-sync:
@@ -21,6 +25,7 @@ jobs:
         with:
           repository: Auxilor/EcoEnchants
           path: upstream
+          # 如果上游默认分支不是 master，请改为对应分支名（如 main）
           ref: master
 
       - name: Set up JDK 25
@@ -41,15 +46,19 @@ jobs:
       - name: Collect build artifacts
         id: collect
         run: |
+          # 获取上游的 commit SHA 以便记录/说明
           UPSTREAM_SHA=$(git -C upstream rev-parse --short HEAD)
           echo "UPSTREAM_SHA=$UPSTREAM_SHA" >> $GITHUB_OUTPUT
 
+          # 目标目录（会被提交到你的仓库）
           mkdir -p upstream-artifacts
+          # 复制 jar（根据上游构建输出路径调整）
           cp upstream/build/libs/*.jar upstream-artifacts/ || echo "No jars found (build may have failed or path differs)"
 
       - name: Create pull request with artifacts
         uses: peter-evans/create-pull-request@v5
         with:
+          # 使用自动生成的 GITHUB_TOKEN（已在 permissions 里授权）
           token: ${{ secrets.GITHUB_TOKEN }}
           commit-message: "chore: update upstream artifacts from Auxilor/EcoEnchants@${{ steps.collect.outputs.UPSTREAM_SHA }}"
           branch: artifacts/upstream
@@ -59,3 +68,5 @@ jobs:
             上游仓库: Auxilor/EcoEnchants
             上游 commit: ${{ steps.collect.outputs.UPSTREAM_SHA }}
           base: main
+          # 如果你的默认分支不是 main，请改 base 为 master 或其它
+          # path: ''  # 可选，限制修改的路径
