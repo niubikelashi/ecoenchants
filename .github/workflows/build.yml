@@ -25,17 +25,18 @@ jobs:
           java-version: '25'
           distribution: 'temurin'
 
-      # 修复：下沉仓库注入层级，直接作用于所有子项目，解决层级覆盖问题
-      - name: 注入全局仓库修复配置
+      # 注入全局仓库修复：保证插件与依赖正常拉取
+      - name: 注入全局仓库配置
         run: |
           mkdir -p ~/.gradle/init.d
-          cat > ~/.gradle/init.d/fix-paper-repos.gradle << 'GRADLE_EOF'
-          // 1. 插件仓库：清理失效镜像，配置正确的拉取源
+          cat > ~/.gradle/init.d/fix-repos.gradle << 'GRADLE_EOF'
+          // 插件仓库
           beforeSettings { settings ->
               settings.pluginManagement {
                   repositories {
                       removeAll { it.url.toString().contains("iridiumdevelopment.net") }
                       mavenLocal()
+                      maven { url = uri("https://repo.auxilor.io/repository/maven-public/") }
                       maven { url = uri("https://repo.papermc.io/repository/maven-public/") }
                       gradlePluginPortal()
                       mavenCentral()
@@ -43,20 +44,19 @@ jobs:
               }
           }
 
-          // 2. 所有项目（含子模块）依赖仓库：统一清理+注入，彻底解决层级覆盖问题
+          // 所有项目依赖仓库
           allprojects {
               repositories {
-                  // 移除所有失效的第三方镜像
                   removeAll { it.url.toString().contains("iridiumdevelopment.net") }
-                  // 按优先级注入可用仓库
                   mavenLocal()
+                  maven { url = uri("https://repo.auxilor.io/repository/maven-public/") }
                   maven { url = uri("https://repo.papermc.io/repository/maven-public/") }
                   mavenCentral()
               }
           }
           GRADLE_EOF
 
-      # 第一步：构建 libreforge 并发布到本地 Maven
+      # 仅构建 libreforge 并发布到本地 Maven（解决 shadow 变体匹配问题）
       - name: 克隆 libreforge 源码
         run: git clone --branch master https://github.com/Auxilor/libreforge.git libreforge-src
 
@@ -66,26 +66,7 @@ jobs:
           chmod +x gradlew
           ./gradlew publishToMavenLocal -x test --no-daemon --stacktrace
 
-      # 第二步：构建 eco 前置插件并发布到本地 Maven
-      - name: 克隆 eco 前置插件源码
-        run: git clone --branch master https://github.com/Auxilor/eco.git eco-src
-
-      - name: 构建 eco 并发布到本地 Maven
-        working-directory: eco-src
-        run: |
-          chmod +x gradlew
-          ./gradlew publishToMavenLocal -x test --no-daemon --stacktrace
-
-      # 校验本地 Maven 全量依赖
-      - name: 校验本地 Maven 所有产物
-        run: |
-          echo "=== 本地 Maven 中 Auxilor 生态所有构件 ==="
-          find ~/.m2/repository/com/willfp -type f -name "*.jar" | sort
-          echo ""
-          echo "=== Gradle 插件构件 ==="
-          find ~/.m2/repository -path "*libreforge*gradle*" -o -path "*eco*gradle*" | sort
-
-      # 第三步：构建 EcoEnchants
+      # 构建 EcoEnchants
       - name: 克隆 EcoEnchants 源码
         run: git clone --branch master https://github.com/Auxilor/EcoEnchants.git ecoenchants-src
 
@@ -95,10 +76,10 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-full-local-${{ hashFiles('ecoeenchants-src/**/*.gradle.kts', 'eco-src/**/*.gradle.kts', 'libreforge-src/**/*.gradle.kts') }}
-          restore-keys: ${{ runner.os }}-gradle-full-local-
+          key: ${{ runner.os }}-gradle-ecoenchants-only-${{ hashFiles('ecoeenchants-src/**/*.gradle.kts', 'libreforge-src/**/*.gradle.kts') }}
+          restore-keys: ${{ runner.os }}-gradle-ecoenchants-only-
 
-      - name: 校验构建任务（确认插件加载正常）
+      - name: 校验构建任务
         working-directory: ecoenchants-src
         run: |
           chmod +x gradlew
@@ -109,67 +90,44 @@ jobs:
         run: |
           ./gradlew clean build -x test --no-daemon --stacktrace
 
-      # 定位并校验产物
-      - name: 全局列出所有 JAR 产物
+      # 定位主插件产物
+      - name: 定位 EcoEnchants 有效插件包
+        id: find_jar
         run: |
-          echo "=== EcoEnchants 产物 ==="
-          find ecoenchants-src -path "*/build/libs/*.jar" -type f -exec ls -lh {} \; | sort -k5 -hr
-          echo ""
-          echo "=== eco 前置插件产物 ==="
-          find eco-src -path "*/build/libs/*.jar" -type f ! -name "*sources*" ! -name "*javadoc*" -exec ls -lh {} \; | sort -k5 -hr
-
-      - name: 定位有效插件包
-        id: find_jars
-        run: |
-          # 定位 EcoEnchants 主插件
-          ECOENCHANTS_JAR=""
+          FOUND_JAR=""
           for JAR in $(find ecoenchants-src -path "*/build/libs/*.jar" -type f \
             ! -path "*/core-nms/*" \
             ! -name "*sources*" \
             ! -name "*javadoc*" | sort -r); do
             if unzip -l "$JAR" | grep -q "plugin.yml"; then
-              echo "✅ 找到 EcoEnchants 插件: $JAR"
-              ECOENCHANTS_JAR="$JAR"
+              echo "✅ 找到主插件: $JAR"
+              FOUND_JAR="$JAR"
               break
             fi
           done
 
-          # 定位 eco 前置插件
-          ECO_JAR=""
-          for JAR in $(find eco-src -path "*/build/libs/*.jar" -type f \
-            ! -name "*sources*" \
-            ! -name "*javadoc*" | sort -r); do
-            if unzip -l "$JAR" | grep -q "plugin.yml"; then
-              echo "✅ 找到 eco 前置插件: $JAR"
-              ECO_JAR="$JAR"
-              break
-            fi
-          done
-
-          if [ -z "$ECOENCHANTS_JAR" ] || [ -z "$ECO_JAR" ]; then
-            echo "❌ 未找到完整的插件产物"
+          if [ -z "$FOUND_JAR" ]; then
+            echo "❌ 未找到有效插件 JAR"
             exit 1
           fi
 
-          echo "ECOENCHANTS_JAR=$ECOENCHANTS_JAR" >> $GITHUB_ENV
-          echo "ECO_JAR=$ECO_JAR" >> $GITHUB_ENV
+          echo "文件大小：$(ls -lh $FOUND_JAR | awk '{print $5}')"
+          echo "PLUGIN_JAR=$FOUND_JAR" >> $GITHUB_ENV
 
-      # 发布 Release
+      # 发布 Release（仅 EcoEnchants）
       - name: Set build tag
         id: set_tag
         run: |
           DATE=$(date +'%y%m%d-%H%M')
-          TAG_NAME="eco-build-$DATE"
+          TAG_NAME="ecoenchants-build-$DATE"
           echo "TAG_NAME=$TAG_NAME" >> $GITHUB_ENV
           echo "Generated Tag: $TAG_NAME"
 
-      - name: Auto Release（同时发布 eco 与 EcoEnchants）
+      - name: Auto Release
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: ${{ env.TAG_NAME }}
           prerelease: false
-          files: |
-            ${{ env.ECOENCHANTS_JAR }}
-            ${{ env.ECO_JAR }}
+          files: ${{ env.PLUGIN_JAR }}
