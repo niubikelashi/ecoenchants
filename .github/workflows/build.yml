@@ -28,22 +28,10 @@ jobs:
           java-version: '25'
           distribution: 'temurin'
 
-      - name: 诊断：打印上游原生构建配置
-        working-directory: ecoenchants-src
-        run: |
-          echo "=== settings.gradle.kts ==="
-          cat settings.gradle.kts
-          echo ""
-          echo "=== 根目录 build.gradle.kts ==="
-          cat build.gradle.kts
-          echo ""
-          echo "=== lib 模块 build.gradle.kts ==="
-          cat lib/build.gradle.kts
-
-      - name: 注入官方插件仓库（Groovy 语法兼容更强）
+      - name: 注入官方插件仓库（确保 libreforge 插件正常加载）
         run: |
           mkdir -p ~/.gradle/init.d
-          cat > ~/.gradle/init.d/auxilor-fix.gradle << 'EOF'
+          cat > ~/.gradle/init.d/auxilor-repo.gradle << 'EOF'
           beforeSettings { settings ->
               settings.pluginManagement.repositories {
                   maven { url = "https://repo.auxilor.io/repository/maven-public/" }
@@ -68,25 +56,19 @@ jobs:
           key: ${{ runner.os }}-gradle-${{ hashFiles('ecoeenchants-src/**/*.gradle.kts', 'ecoechants-src/gradle.properties') }}
           restore-keys: ${{ runner.os }}-gradle-
 
-      - name: 标准构建（优先官方插件方式）
+      - name: 诊断：列出所有子模块与构建任务
         working-directory: ecoenchants-src
-        id: standard_build
-        continue-on-error: true
         run: |
           chmod +x gradlew
-          ./gradlew clean build -x test --no-daemon --stacktrace
+          echo "=== 所有子模块 ==="
+          ./gradlew projects --no-daemon
+          echo ""
+          echo "=== 构建组任务 ==="
+          ./gradlew tasks --group build --no-daemon
 
-      - name: 兜底：源码复合构建（插件方式失败自动启用）
-        if: steps.standard_build.outcome != 'success'
+      - name: 全量标准构建
+        working-directory: ecoenchants-src
         run: |
-          # 克隆 libreforge 官方源码
-          git clone --branch master https://github.com/Auxilor/libreforge.git libreforge-src
-          
-          # 写入复合构建配置，直接引入源码依赖
-          echo "includeBuild('../libreforge-src')" >> ecoenchants-src/settings.gradle.kts
-          
-          # 重新完整构建
-          cd ecoenchants-src
           ./gradlew clean build -x test --no-daemon --stacktrace
 
       - name: 全局列出所有 JAR 产物
@@ -94,48 +76,37 @@ jobs:
           echo "=== 所有生成的 JAR（按大小排序） ==="
           find ecoenchants-src -path "*/build/libs/*.jar" -type f -exec ls -lh {} \; | sort -k5 -hr
 
-      - name: 精准定位可用主插件
+      - name: 精准定位主插件（通过 plugin.yml 识别有效插件包）
         id: find_jar
         run: |
           FOUND_JAR=""
           
-          # 优先从 lib 模块找（重构版主插件）
-          for JAR in $(find ecoenchants-src/lib/build/libs -name "*.jar" -type f \
+          # 遍历所有非源码/文档JAR，找到包含 plugin.yml 的即为可运行插件
+          for JAR in $(find ecoenchants-src -path "*/build/libs/*.jar" -type f \
             ! -name "*sources*" \
-            ! -name "*javadoc*" \
-            ! -name "*-all.jar" 2>/dev/null | sort); do
+            ! -name "*javadoc*" | sort); do
             
-            echo "检查 lib 模块: $JAR"
-            if unzip -l "$JAR" | grep -qi "META-INF/libreforge"; then
-              echo "✅ 找到有效主插件: $JAR"
+            if unzip -l "$JAR" | grep -q "plugin.yml"; then
+              echo "✅ 找到可运行插件: $JAR"
               FOUND_JAR="$JAR"
               break
             fi
           done
 
-          # lib 模块没找到，再遍历其他模块
           if [ -z "$FOUND_JAR" ]; then
-            for JAR in $(find ecoenchants-src -path "*/build/libs/*.jar" -type f \
-              ! -path "*/core-nms/*" \
-              ! -name "*sources*" \
-              ! -name "*javadoc*" \
-              ! -name "*-all.jar" | sort); do
-              
-              echo "检查: $JAR"
-              if unzip -l "$JAR" | grep -qi "META-INF/libreforge"; then
-                echo "✅ 找到有效插件: $JAR"
-                FOUND_JAR="$JAR"
-                break
-              fi
+            echo "❌ 未找到包含 plugin.yml 的有效插件 JAR"
+            echo "=== 候选 JAR 根目录内容 ==="
+            for JAR in $(find ecoenchants-src -path "*/build/libs/*.jar" -type f ! -name "*sources*" ! -name "*javadoc*"); do
+              echo "--- $JAR ---"
+              unzip -l "$JAR" | head -15
+              echo ""
             done
-          fi
-
-          if [ -z "$FOUND_JAR" ]; then
-            echo "❌ 未找到带内嵌 Libreforge 的有效插件"
             exit 1
           fi
 
           echo "文件大小：$(ls -lh $FOUND_JAR | awk '{print $5}')"
+          echo "=== 插件基本信息 ==="
+          unzip -p "$FOUND_JAR" plugin.yml | head -20
           echo "PLUGIN_JAR=$FOUND_JAR" >> $GITHUB_ENV
 
       - name: Set build tag
