@@ -69,9 +69,20 @@ jobs:
           VERSION=$(grep "^version=" gradle.properties | cut -d'=' -f2)
           COMMIT=$(git rev-parse --short HEAD)
           DATE=$(date +'%Y-%m-%d')
+          # 检查是否已存在同 tag 的 Release，若存在则追加 -N 后缀
+          BASE_TAG="v${VERSION}-${COMMIT}"
+          TAG="$BASE_TAG"
+          N=1
+          while gh release view "$TAG" >/dev/null 2>&1; do
+            TAG="${BASE_TAG}-${N}"
+            N=$((N+1))
+          done
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "commit=$COMMIT" >> $GITHUB_OUTPUT
           echo "date=$DATE" >> $GITHUB_OUTPUT
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -80,16 +91,10 @@ jobs:
           path: EcoEnchants.jar
           retention-days: 90
 
-      - name: Delete previous latest release
-        run: |
-          gh release delete latest --yes --cleanup-tag 2>/dev/null || echo "No previous latest release"
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest
+          tag_name: ${{ steps.info.outputs.tag }}
           name: EcoEnchants ${{ steps.info.outputs.version }} (${{ steps.info.outputs.date }})
           body: |
             ## EcoEnchants 完整构建
@@ -100,6 +105,7 @@ jobs:
             - **版本**: ${{ steps.info.outputs.version }}
             - **上游 Commit**: ${{ steps.info.outputs.commit }}
             - **构建时间**: ${{ steps.info.outputs.date }}
+            - **Tag**: ${{ steps.info.outputs.tag }}
 
             ### 使用方法
             1. 下载 `EcoEnchants.jar` 文件
@@ -116,6 +122,6 @@ jobs:
           files: |
             EcoEnchants.jar
           prerelease: false
-          make_latest: true
+          make_latest: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
