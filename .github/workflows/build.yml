@@ -1,157 +1,61 @@
-name: Build and Deploy EcoEnchants
+name: Sync upstream build artifacts
 
 on:
-  schedule:
-    - cron: '0 5 * * 3,0'
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-  workflow_dispatch:
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
 
 jobs:
-  build-and-deploy:
+  build-and-sync:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
 
     steps:
-      - name: Checkout Current Repository
+      - name: Checkout this repository (workspace)
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Checkout upstream repo (Auxilor/EcoEnchants)
+        uses: actions/checkout@v4
+        with:
+          repository: Auxilor/EcoEnchants
+          path: upstream
+          ref: master
 
       - name: Set up JDK 25
         uses: actions/setup-java@v4
         with:
-          java-version: '25'
           distribution: 'temurin'
+          java-version: '25'
 
-      # 注入全局仓库修复：保证插件与依赖正常拉取
-      - name: 注入全局仓库配置
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build upstream project
+        working-directory: upstream
         run: |
-          mkdir -p ~/.gradle/init.d
-          cat > ~/.gradle/init.d/fix-repos.gradle << 'GRADLE_EOF'
-          // 插件仓库
-          beforeSettings { settings ->
-              settings.pluginManagement {
-                  repositories {
-                      removeAll { it.url.toString().contains("iridiumdevelopment.net") }
-                      mavenLocal()
-                      maven { url = uri("https://repo.auxilor.io/repository/maven-public/") }
-                      maven { url = uri("https://repo.papermc.io/repository/maven-public/") }
-                      gradlePluginPortal()
-                      mavenCentral()
-                  }
-              }
-          }
+          chmod +x ./gradlew || true
+          ./gradlew build --no-daemon --console=plain --full-stacktrace
 
-          // 所有项目依赖仓库
-          allprojects {
-              repositories {
-                  removeAll { it.url.toString().contains("iridiumdevelopment.net") }
-                  mavenLocal()
-                  maven { url = uri("https://repo.auxilor.io/repository/maven-public/") }
-                  maven { url = uri("https://repo.papermc.io/repository/maven-public/") }
-                  mavenCentral()
-              }
-          }
-          GRADLE_EOF
-
-      # 仅构建 libreforge 并发布到本地 Maven（解决 shadow 变体匹配问题）
-      - name: 克隆 libreforge 源码
-        run: git clone --branch master https://github.com/Auxilor/libreforge.git libreforge-src
-
-      - name: 构建 libreforge 并发布到本地 Maven
-        working-directory: libreforge-src
+      - name: Collect build artifacts
+        id: collect
         run: |
-          chmod +x gradlew
-          ./gradlew publishToMavenLocal -x test --no-daemon --stacktrace
+          UPSTREAM_SHA=$(git -C upstream rev-parse --short HEAD)
+          echo "UPSTREAM_SHA=$UPSTREAM_SHA" >> $GITHUB_OUTPUT
 
-      # Diagnostic: 验证 libreforge 已发布到 mavenLocal
-      - name: 验证 libreforge 已发布到 mavenLocal
-        working-directory: libreforge-src
-        run: |
-          chmod +x gradlew
-          ./gradlew publishToMavenLocal -x test --no-daemon --stacktrace --info || true
-          echo "List artifacts under ~/.m2/repository (show last 50 lines)"
-          find ~/.m2/repository -type f -name "*libreforge*.jar" -printf '%p\n' | tail -n 50 || true
-          ARTIFACT=$(find ~/.m2/repository -type f -name "*libreforge*.jar" | tail -n 1 || true)
-          if [ -n "$ARTIFACT" ]; then
-            echo "Found libreforge artifact: $ARTIFACT"
-            ls -lh "$ARTIFACT" || true
-          else
-            echo "⚠️ 没有在 ~/.m2/repository 找到 libreforge jar"
-          fi
+          mkdir -p upstream-artifacts
+          cp upstream/build/libs/*.jar upstream-artifacts/ || echo "No jars found (build may have failed or path differs)"
 
-      # 构建 EcoEnchants
-      - name: 克隆 EcoEnchants 源码
-        run: git clone --branch master https://github.com/Auxilor/EcoEnchants.git ecoenchants-src
-
-      - name: Cache Gradle Dependencies
-        uses: actions/cache@v4
+      - name: Create pull request with artifacts
+        uses: peter-evans/create-pull-request@v5
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-ecoenchants-only-${{ hashFiles('ecoenchants-src/**/*.gradle.kts', 'libreforge-src/**/*.gradle.kts') }}
-          restore-keys: ${{ runner.os }}-gradle-ecoenchants-only-
-
-      - name: 校验构建任务
-        working-directory: ecoenchants-src
-        run: |
-          chmod +x gradlew
-          ./gradlew tasks --group build --no-daemon
-
-      - name: 全量构建 EcoEnchants（包含 shadowJar）
-        working-directory: ecoenchants-src
-        run: |
-          chmod +x gradlew
-          # 优先尝试 shadowJar（若项目没有 shadow 插件则回退到普通 build）
-          ./gradlew clean shadowJar -x test --no-daemon --stacktrace --info || ./gradlew clean build -x test --no-daemon --stacktrace --info
-
-      # 定位主插件产物（优先 shadow/all.jar，失败时打印所有 jar 内容便于诊断）
-      - name: 定位 EcoEnchants 有效插件包（调试版）
-        id: find_jar
-        run: |
-          FOUND_JAR=""
-          for pattern in "*/build/libs/*-all.jar" "*/build/libs/*-shadow.jar" "*/build/libs/*.jar"; do
-            for JAR in $(find ecoenchants-src -path "$pattern" -type f | sort -r); do
-              echo "检查 $JAR .. (大小: $(ls -lh "$JAR" | awk '{print $5}'))"
-              if unzip -l "$JAR" | grep -q "plugin.yml"; then
-                echo "✅ 找到主插件 (含 plugin.yml): $JAR"
-                FOUND_JAR="$JAR"
-                break 2
-              fi
-            done
-          done
-
-          if [ -n "$FOUND_JAR" ]; then
-            echo "文件大小：$(ls -lh "$FOUND_JAR" | awk '{print $5}')"
-            echo "PLUGIN_JAR=$FOUND_JAR" >> $GITHUB_ENV
-          else
-            echo "❌ 没找到包含 plugin.yml 的 jar, 列出所有 build/libs 下的 jar:"
-            find ecoenchants-src -path "*/build/libs/*.jar" -type f -print -exec ls -lh {} \;
-            echo "试图列出每个 jar 的前 200 项:"
-            for J in $(find ecoenchants-src -path "*/build/libs/*.jar" -type f); do
-              echo "---- $J ----"
-              unzip -l "$J" | sed -n '1,200p'
-            done
-            exit 1
-          fi
-
-      # 发布 Release（仅 EcoEnchants）
-      - name: Set build tag
-        id: set_tag
-        run: |
-          DATE=$(date +'%y%m%d-%H%M')
-          TAG_NAME="ecoenchants-build-$DATE"
-          echo "TAG_NAME=$TAG_NAME" >> $GITHUB_ENV
-          echo "Generated Tag: $TAG_NAME"
-
-      - name: Auto Release
-        uses: softprops/action-gh-release@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: ${{ env.TAG_NAME }}
-          prerelease: false
-          files: ${{ env.PLUGIN_JAR }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+          commit-message: "chore: update upstream artifacts from Auxilor/EcoEnchants@${{ steps.collect.outputs.UPSTREAM_SHA }}"
+          branch: artifacts/upstream
+          title: "Update upstream build artifacts"
+          body: |
+            自动同步上游构建产物。
+            上游仓库: Auxilor/EcoEnchants
+            上游 commit: ${{ steps.collect.outputs.UPSTREAM_SHA }}
+          base: main
