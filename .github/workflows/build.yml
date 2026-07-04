@@ -25,18 +25,16 @@ jobs:
           java-version: '25'
           distribution: 'temurin'
 
-      # 修复：修正 Gradle init 脚本语法，在正确的 repositories 闭包内添加仓库
+      # 修复：下沉仓库注入层级，直接作用于所有子项目，解决层级覆盖问题
       - name: 注入全局仓库修复配置
         run: |
           mkdir -p ~/.gradle/init.d
           cat > ~/.gradle/init.d/fix-paper-repos.gradle << 'GRADLE_EOF'
-          // 1. 插件仓库：清理失效镜像，优先本地 + Paper 官方源
+          // 1. 插件仓库：清理失效镜像，配置正确的拉取源
           beforeSettings { settings ->
               settings.pluginManagement {
                   repositories {
-                      // 移除所有失效的 iridium 镜像
                       removeAll { it.url.toString().contains("iridiumdevelopment.net") }
-                      // 按优先级插入仓库
                       mavenLocal()
                       maven { url = uri("https://repo.papermc.io/repository/maven-public/") }
                       gradlePluginPortal()
@@ -45,29 +43,15 @@ jobs:
               }
           }
 
-          // 2. 全局依赖解析：清理失效仓库，强制 Paper 官方源优先
-          settingsEvaluated { settings ->
-              if (settings.hasProperty("dependencyResolutionManagement")) {
-                  settings.dependencyResolutionManagement {
-                      repositories {
-                          removeAll { it.url.toString().contains("iridiumdevelopment.net") }
-                          mavenLocal()
-                          maven { url = uri("https://repo.papermc.io/repository/maven-public/") }
-                          mavenCentral()
-                      }
-                  }
-              }
-          }
-
-          // 3. 项目级兜底：再次清理并补充官方仓库
-          allprojects { project ->
-              afterEvaluate {
-                  repositories {
-                      removeAll { it.url.toString().contains("iridiumdevelopment.net") }
-                      mavenLocal()
-                      maven { url = uri("https://repo.papermc.io/repository/maven-public/") }
-                      mavenCentral()
-                  }
+          // 2. 所有项目（含子模块）依赖仓库：统一清理+注入，彻底解决层级覆盖问题
+          allprojects {
+              repositories {
+                  // 移除所有失效的第三方镜像
+                  removeAll { it.url.toString().contains("iridiumdevelopment.net") }
+                  // 按优先级注入可用仓库
+                  mavenLocal()
+                  maven { url = uri("https://repo.papermc.io/repository/maven-public/") }
+                  mavenCentral()
               }
           }
           GRADLE_EOF
