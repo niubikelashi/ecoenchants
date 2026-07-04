@@ -50,9 +50,12 @@ echo ">>> 开始构建..."
 
 # 查找构建产物
 # EcoEnchants 使用 libreforge 加载器分发模型：
-# - libreforgeJar 输出（libreforge-*-shadow.jar）：仅包含 libreforge 框架，运行时需联网下载插件代码
-# - shadowJar 输出（EcoEnchants-*-all.jar）：仅包含 EcoEnchants 代码和配置，缺少 libreforge 框架
-# 合并两者生成完整的离线可用插件 jar
+# - libreforgeJar 输出（libreforge-*-shadow.jar）：libreforge 框架的 shadow jar
+# - shadowJar 输出（EcoEnchants-*-all.jar）：EcoEnchants 代码+配置+libreforge loader
+#
+# 运行时 loader 通过 getResourceAsStream("libreforge-{version}-shadow.jar")
+# 从插件 jar 中提取嵌入的 libreforge 框架 jar，加载为独立的 libreforge 插件。
+# 因此需要把 libreforge shadow jar 作为嵌入文件添加到插件 jar 的根目录。
 LOADER_JAR=$(find "$REPO_DIR/build/libreforge-relocated" -name "libreforge-*-shadow.jar" -type f | head -1)
 PLUGIN_JAR=$(find "$REPO_DIR/build/libs" -name "*-all.jar" -type f | head -1)
 
@@ -67,30 +70,31 @@ fi
 echo ">>> 加载器 jar: $LOADER_JAR"
 echo ">>> 插件 jar: $PLUGIN_JAR"
 
-# 合并两个 jar 为完整的离线插件
-echo ">>> 合并 libreforge 框架 + EcoEnchants 代码..."
+# 以插件 jar 为基础，添加嵌入的 libreforge jar
+echo ">>> 将 libreforge shadow jar 嵌入到插件 jar..."
 TMP_DIR=$(mktemp -d)
-unzip -q -o "$LOADER_JAR" -d "$TMP_DIR/merged/"
-unzip -q -o "$PLUGIN_JAR" -d "$TMP_DIR/merged/"
-cd "$TMP_DIR/merged"
-zip -q -r "$TMP_DIR/EcoEnchants.jar" .
+cp "$PLUGIN_JAR" "$TMP_DIR/EcoEnchants.jar"
+LOADER_NAME=$(basename "$LOADER_JAR")
+cp "$LOADER_JAR" "$TMP_DIR/$LOADER_NAME"
+cd "$TMP_DIR"
+zip -q EcoEnchants.jar "$LOADER_NAME"
 cd "$REPO_DIR"
 
-# 验证合并结果
+# 验证结果
 ECO_CLASS=$(unzip -l "$TMP_DIR/EcoEnchants.jar" 2>/dev/null | grep -c "ecoenchants")
-LIB_CLASS=$(unzip -l "$TMP_DIR/EcoEnchants.jar" 2>/dev/null | grep -c "libreforge")
 ENCHANTS_CFG=$(unzip -l "$TMP_DIR/EcoEnchants.jar" 2>/dev/null | grep -c "enchants/")
-echo ">>> 合并验证: ecoenchants类=$ECO_CLASS libreforge类=$LIB_CLASS enchants配置=$ENCHANTS_CFG"
+EMBEDDED_JAR=$(unzip -l "$TMP_DIR/EcoEnchants.jar" 2>/dev/null | grep -c "libreforge.*shadow.jar")
+echo ">>> 验证: ecoenchants类=$ECO_CLASS enchants配置=$ENCHANTS_CFG 嵌入jar=$EMBEDDED_JAR"
 
-if [ "$ECO_CLASS" -eq 0 ] || [ "$ENCHANTS_CFG" -eq 0 ]; then
-    echo "错误: 合并后的 jar 内容不完整!"
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] 合并验证失败" >> "$LOG_FILE"
+if [ "$ECO_CLASS" -eq 0 ] || [ "$ENCHANTS_CFG" -eq 0 ] || [ "$EMBEDDED_JAR" -eq 0 ]; then
+    echo "错误: 插件 jar 内容不完整!"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] 验证失败" >> "$LOG_FILE"
     rm -rf "$TMP_DIR"
     exit 1
 fi
 
 # 复制到分发目录
-echo ">>> 复制合并产物到 $DIST_DIR..."
+echo ">>> 复制产物到 $DIST_DIR..."
 cp "$TMP_DIR/EcoEnchants.jar" "$DIST_DIR/EcoEnchants.jar"
 rm -rf "$TMP_DIR"
 
