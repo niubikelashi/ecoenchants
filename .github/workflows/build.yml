@@ -34,34 +34,33 @@ jobs:
           chmod +x ./gradlew
           ./gradlew build --no-daemon --console=plain --full-stacktrace
 
-      - name: Merge jars into complete plugin
+      - name: Assemble complete plugin jar
         run: |
           # EcoEnchants 使用 libreforge 加载器分发模型：
-          # - libreforgeJar 输出（libreforge-*-shadow.jar）：仅包含 libreforge 框架，运行时需联网下载插件代码
-          # - shadowJar 输出（EcoEnchants-*-all.jar）：仅包含 EcoEnchants 代码和配置，缺少 libreforge 框架
-          # 合并两者生成完整的离线可用插件 jar
-          LOADER_JAR=$(find build/libreforge-relocated -name "libreforge-*-shadow.jar" -type f | head -1)
+          # - libreforgeJar 输出（libreforge-*-shadow.jar）：libreforge 框架的 shadow jar
+          # - shadowJar 输出（EcoEnchants-*-all.jar）：EcoEnchants 代码+配置+libreforge loader
+          #
+          # 运行时 loader 通过 getResourceAsStream("libreforge-{version}-shadow.jar")
+          # 从插件 jar 中提取嵌入的 libreforge 框架 jar，加载为独立的 libreforge 插件。
+          # 因此需要把 libreforge shadow jar 作为嵌入文件添加到插件 jar 的根目录。
           PLUGIN_JAR=$(find build/libs -name "*-all.jar" -type f | head -1)
+          LOADER_JAR=$(find build/libreforge-relocated -name "libreforge-*-shadow.jar" -type f | head -1)
 
-          echo "加载器 jar: $LOADER_JAR"
           echo "插件 jar: $PLUGIN_JAR"
+          echo "加载器 jar: $LOADER_JAR"
 
-          mkdir -p merged
-          # 先解压加载器（libreforge 框架）
-          unzip -q -o "$LOADER_JAR" -d merged/
-          # 再解压插件（EcoEnchants 代码+配置，覆盖 plugin.yml/eco.yml）
-          unzip -q -o "$PLUGIN_JAR" -d merged/
-          # 重新打包为完整插件
-          cd merged
-          zip -q -r ../EcoEnchants.jar .
-          cd ..
+          # 以插件 jar 为基础，添加嵌入的 libreforge jar
+          cp "$PLUGIN_JAR" EcoEnchants.jar
+          cd "$(dirname "$LOADER_JAR")"
+          LOADER_NAME=$(basename "$LOADER_JAR")
+          zip -q "$GITHUB_WORKSPACE/EcoEnchants.jar" "$LOADER_NAME"
+          cd "$GITHUB_WORKSPACE"
 
-          echo ">>> 合并完成，验证内容："
-          echo "ecoenchants 类数量: $(unzip -l EcoEnchants.jar | grep -c 'ecoenchants')"
-          echo "libreforge 类数量: $(unzip -l EcoEnchants.jar | grep -c 'libreforge')"
+          echo ">>> 验证内容："
+          echo "嵌入 jar:" && unzip -l EcoEnchants.jar | grep "libreforge.*shadow.jar"
+          echo "EcoEnchants 类数量: $(unzip -l EcoEnchants.jar | grep -c 'ecoenchants')"
           echo "enchants 配置数量: $(unzip -l EcoEnchants.jar | grep -c 'enchants/')"
-          echo "plugin.yml:"
-          unzip -p EcoEnchants.jar plugin.yml | head -5
+          echo "plugin.yml:" && unzip -p EcoEnchants.jar plugin.yml | head -5
           ls -lh EcoEnchants.jar
 
       - name: Collect build info
@@ -112,7 +111,8 @@ jobs:
             - 26.1.1 / 26.1.2 / 26.2
 
             ### 说明
-            此 jar 是合并了 libreforge 框架和 EcoEnchants 插件代码的完整离线包，无需联网下载即可使用。
+            此 jar 内嵌了完整的 libreforge 框架，运行时 loader 会自动提取并加载。
+            同时需要安装 [eco](https://modrinth.com/plugin/eco) 插件作为前置依赖。
           files: |
             EcoEnchants.jar
           prerelease: false
