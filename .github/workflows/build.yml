@@ -25,6 +25,30 @@ jobs:
           java-version: '25'
           distribution: 'temurin'
 
+      # 全局注入Gradle初始化脚本：修复Paper dev-bundle仓库，替换失效镜像
+      - name: 注入全局Gradle仓库修复配置
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/fix-repos.gradle << 'EOF'
+          // 插件仓库：补充官方源
+          beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  mavenLocal()
+                  maven { url = uri("https://repo.papermc.io/repository/maven-public/") }
+                  gradlePluginPortal()
+                  mavenCentral()
+              }
+          }
+          // 所有项目依赖仓库：强制添加Paper官方仓库，确保dev-bundle可解析
+          allprojects {
+              repositories {
+                  mavenLocal()
+                  maven { url = uri("https://repo.papermc.io/repository/maven-public/") }
+                  mavenCentral()
+              }
+          }
+          EOF
+
       # 第一步：构建 libreforge 并发布到本地 Maven
       - name: 克隆 libreforge 源码
         run: git clone --branch master https://github.com/Auxilor/libreforge.git libreforge-src
@@ -57,27 +81,6 @@ jobs:
       # 第三步：构建 EcoEnchants
       - name: 克隆 EcoEnchants 源码
         run: git clone --branch master https://github.com/Auxilor/EcoEnchants.git ecoenchants-src
-
-      - name: 注入本地 Maven 优先级配置
-        run: |
-          mkdir -p ~/.gradle/init.d
-          cat > ~/.gradle/init.d/local-maven.gradle << 'EOF'
-          // 插件仓库优先本地
-          beforeSettings { settings ->
-              settings.pluginManagement.repositories {
-                  mavenLocal()
-                  gradlePluginPortal()
-                  mavenCentral()
-              }
-          }
-          // 项目依赖优先本地
-          allprojects {
-              repositories {
-                  mavenLocal()
-                  mavenCentral()
-              }
-          }
-          EOF
 
       - name: Cache Gradle Dependencies
         uses: actions/cache@v4
