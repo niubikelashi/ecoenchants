@@ -1,14 +1,12 @@
 name: Build EcoEnchants
 
 on:
-  # 每周一北京时间凌晨 3 点自动触发（UTC 周日 19:00）
   schedule:
     - cron: '0 19 * * 0'
-  # 支持手动触发
   workflow_dispatch:
 
 permissions:
-  contents: write  # 创建 Release 需要写权限
+  contents: write
 
 jobs:
   build:
@@ -29,31 +27,48 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build
+      - name: Build all jars
         run: |
           chmod +x ./gradlew
           ./gradlew build --no-daemon --console=plain --full-stacktrace
 
-      - name: Collect build info
+      - name: Collect info & Merge Jar
         id: info
         run: |
           VERSION=$(grep "^version=" gradle.properties | cut -d'=' -f2)
           COMMIT=$(git rev-parse --short HEAD)
           DATE=$(date +'%Y-%m-%d')
+
+          # 定义两个原始jar路径
+          ALL_JAR=build/libs/EcoEnchants-${VERSION}-all.jar
+          SHADOW_JAR=build/libreforge-relocated/libreforge-${VERSION}-shadow.jar
+          OUT_JAR=build/EcoEnchants.jar
+
+          # 临时解压目录
+          mkdir -p tmp_build
+          cd tmp_build
+          # 1. 解压EcoEnchants本体
+          jar xf ../$ALL_JAR
+          # 2. 解压Libreforge框架覆盖进去
+          jar xf ../$SHADOW_JAR
+          # 3. 重新打包成完整一体化Jar
+          jar cfe ../$OUT_JAR io.auxilor.ecoenchants.EcoEnchants .
+          cd ..
+          rm -rf tmp_build
+
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "commit=$COMMIT" >> $GITHUB_OUTPUT
           echo "date=$DATE" >> $GITHUB_OUTPUT
-          echo "==> 版本: $VERSION"
-          echo "==> Commit: $COMMIT"
-          echo "==> 日期: $DATE"
-          echo "==> 构建产物:"
-          find build/libreforge-relocated -name "*.jar" -type f -exec ls -lh {} \;
+          echo "final_jar=$OUT_JAR" >> $GITHUB_OUTPUT
+
+          echo "合并完成：$OUT_JAR"
+          ls -lh $OUT_JAR
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: EcoEnchants-${{ steps.info.outputs.version }}-${{ steps.info.outputs.commit }}
-          path: build/libreforge-relocated/libreforge-*-shadow.jar
+          path: ${{ steps.info.outputs.final_jar }}
           retention-days: 90
 
       - name: Delete previous latest release
@@ -68,25 +83,24 @@ jobs:
           tag_name: latest
           name: EcoEnchants ${{ steps.info.outputs.version }} (${{ steps.info.outputs.date }})
           body: |
-            ## EcoEnchants 自动构建
+            ## EcoEnchants 自动构建（一体化完整包）
+            自动合并 EcoEnchants 本体 + Libreforge 完整框架，开箱即用。
+            上游仓库：[Auxilor/EcoEnchants](https://github.com/Auxilor/EcoEnchants)
 
-            从上游仓库 [Auxilor/EcoEnchants](https://github.com/Auxilor/EcoEnchants) 自动构建。
+            ### 构建信息
+            - 插件版本：${{ steps.info.outputs.version }}
+            - 上游Commit：${{ steps.info.outputs.commit }}
+            - 构建日期：${{ steps.info.outputs.date }}
 
-            ### 信息
-            - **版本**: ${{ steps.info.outputs.version }}
-            - **上游 Commit**: ${{ steps.info.outputs.commit }}
-            - **构建时间**: ${{ steps.info.outputs.date }}
+            ### 使用说明
+            1. 下载附件 `EcoEnchants.jar`
+            2. 放入服务器 `plugins/` 文件夹
+            3. 重启服务端即可加载全部附魔与框架
 
-            ### 使用方法
-            1. 下载 `EcoEnchants.jar` 文件
-            2. 将其放入 Minecraft 服务器的 `plugins/` 文件夹
-            3. 重启服务器
-
-            ### 支持的服务端版本
+            ### 兼容版本
             - 1.21.8 / 1.21.10 / 1.21.11
-            - 26.1.1 / 26.1.2 / 26.2
-          files: |
-            build/libreforge-relocated/libreforge-*-shadow.jar
+            - Leaves/Paper 26.1.x ~ 26.2
+          files: ${{ steps.info.outputs.final_jar }}
           prerelease: false
           make_latest: true
         env:
