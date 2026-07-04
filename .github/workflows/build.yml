@@ -6,7 +6,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main] 
+    branches: [main]
   workflow_dispatch:
 
 jobs:
@@ -66,6 +66,22 @@ jobs:
           chmod +x gradlew
           ./gradlew publishToMavenLocal -x test --no-daemon --stacktrace
 
+      # Diagnostic: 验证 libreforge 已发布到 mavenLocal
+      - name: 验证 libreforge 已发布到 mavenLocal
+        working-directory: libreforge-src
+        run: |
+          chmod +x gradlew
+          ./gradlew publishToMavenLocal -x test --no-daemon --stacktrace --info || true
+          echo "List artifacts under ~/.m2/repository (show last 50 lines)"
+          find ~/.m2/repository -type f -name "*libreforge*.jar" -printf '%p\n' | tail -n 50 || true
+          ARTIFACT=$(find ~/.m2/repository -type f -name "*libreforge*.jar" | tail -n 1 || true)
+          if [ -n "$ARTIFACT" ]; then
+            echo "Found libreforge artifact: $ARTIFACT"
+            ls -lh "$ARTIFACT" || true
+          else
+            echo "⚠️ 没有在 ~/.m2/repository 找到 libreforge jar"
+          fi
+
       # 构建 EcoEnchants
       - name: 克隆 EcoEnchants 源码
         run: git clone --branch master https://github.com/Auxilor/EcoEnchants.git ecoenchants-src
@@ -76,7 +92,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-ecoenchants-only-${{ hashFiles('ecoeenchants-src/**/*.gradle.kts', 'libreforge-src/**/*.gradle.kts') }}
+          key: ${{ runner.os }}-gradle-ecoenchants-only-${{ hashFiles('ecoenchants-src/**/*.gradle.kts', 'libreforge-src/**/*.gradle.kts') }}
           restore-keys: ${{ runner.os }}-gradle-ecoenchants-only-
 
       - name: 校验构建任务
@@ -85,34 +101,42 @@ jobs:
           chmod +x gradlew
           ./gradlew tasks --group build --no-daemon
 
-      - name: 全量构建 EcoEnchants
+      - name: 全量构建 EcoEnchants（包含 shadowJar）
         working-directory: ecoenchants-src
         run: |
-          ./gradlew clean build -x test --no-daemon --stacktrace
+          chmod +x gradlew
+          # 优先尝试 shadowJar（若项目没有 shadow 插件则回退到普通 build）
+          ./gradlew clean shadowJar -x test --no-daemon --stacktrace --info || ./gradlew clean build -x test --no-daemon --stacktrace --info
 
-      # 定位主插件产物
-      - name: 定位 EcoEnchants 有效插件包
+      # 定位主插件产物（优先 shadow/all.jar，失败时打印所有 jar 内容便于诊断）
+      - name: 定位 EcoEnchants 有效插件包（调试版）
         id: find_jar
         run: |
           FOUND_JAR=""
-          for JAR in $(find ecoenchants-src -path "*/build/libs/*.jar" -type f \
-            ! -path "*/core-nms/*" \
-            ! -name "*sources*" \
-            ! -name "*javadoc*" | sort -r); do
-            if unzip -l "$JAR" | grep -q "plugin.yml"; then
-              echo "✅ 找到主插件: $JAR"
-              FOUND_JAR="$JAR"
-              break
-            fi
+          for pattern in "*/build/libs/*-all.jar" "*/build/libs/*-shadow.jar" "*/build/libs/*.jar"; do
+            for JAR in $(find ecoenchants-src -path "$pattern" -type f | sort -r); do
+              echo "检查 $JAR .. (大小: $(ls -lh "$JAR" | awk '{print $5}'))"
+              if unzip -l "$JAR" | grep -q "plugin.yml"; then
+                echo "✅ 找到主插件 (含 plugin.yml): $JAR"
+                FOUND_JAR="$JAR"
+                break 2
+              fi
+            done
           done
 
-          if [ -z "$FOUND_JAR" ]; then
-            echo "❌ 未找到有效插件 JAR"
+          if [ -n "$FOUND_JAR" ]; then
+            echo "文件大小：$(ls -lh "$FOUND_JAR" | awk '{print $5}')"
+            echo "PLUGIN_JAR=$FOUND_JAR" >> $GITHUB_ENV
+          else
+            echo "❌ 没找到包含 plugin.yml 的 jar, 列出所有 build/libs 下的 jar:"
+            find ecoenchants-src -path "*/build/libs/*.jar" -type f -print -exec ls -lh {} \;
+            echo "试图列出每个 jar 的前 200 项:"
+            for J in $(find ecoenchants-src -path "*/build/libs/*.jar" -type f); do
+              echo "---- $J ----"
+              unzip -l "$J" | sed -n '1,200p'
+            done
             exit 1
           fi
-
-          echo "文件大小：$(ls -lh $FOUND_JAR | awk '{print $5}')"
-          echo "PLUGIN_JAR=$FOUND_JAR" >> $GITHUB_ENV
 
       # 发布 Release（仅 EcoEnchants）
       - name: Set build tag
