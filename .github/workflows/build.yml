@@ -32,7 +32,7 @@ jobs:
       - name: Build
         run: |
           chmod +x ./gradlew
-          ./gradlew build --no-daemon --console=plain --full-stacktrace
+          ./gradlew build libreforgeJar --no-daemon --console=plain --full-stacktrace
 
       - name: Assemble complete plugin jar
         run: |
