@@ -1,118 +1,118 @@
-	name: Build EcoEnchants
-	on:
-	  # 每周一北京时间凌晨 3 点 17 分自动触发（UTC 周日 19:17）
-	  # 分钟错开整点，避免 GitHub 定时任务高峰期延迟或丢失
-	  schedule:
-	    - cron: '17 19 * * 0'
-	  # 支持手动触发
-	  workflow_dispatch:
-	permissions:
-	  contents: write  # 创建 Release 需要写权限
-	# 防止定时触发与手动触发同时运行产生竞争
-	concurrency:
-	  group: ecoenchants-build
-	  cancel-in-progress: true
-	jobs:
-	  build:
-	    runs-on: ubuntu-latest
-	    steps:
-	      - name: Checkout upstream EcoEnchants
-	        uses: actions/checkout@v4
-	        with:
-	          repository: Auxilor/EcoEnchants
-	          ref: master
-	      - name: Set up JDK 25
-	        uses: actions/setup-java@v5
-	        with:
-	          distribution: 'temurin'
-	          java-version: '25'
-	      - name: Setup Gradle
-	        uses: gradle/actions/setup-gradle@v4
-	      - name: Build
-	        run: |
-	          chmod +x ./gradlew
-	          # 使用 assemble 而非 build：
-	          # build = assemble（打包）+ check（测试），上游的测试代码
-	          # 因依赖 SNAPSHOT 更新而编译失败，跳过测试编译即可正常出包，
-	          # 产物与正常构建完全一致（测试代码不参与打包）。
-	          ./gradlew assemble libreforgeJar --no-daemon --console=plain --full-stacktrace
-	      - name: Assemble complete plugin jar
-	        run: |
-	          # EcoEnchants 使用 libreforge 加载器分发模型：
-	          # - libreforgeJar 输出（libreforge-*-shadow.jar）：libreforge 框架的 shadow jar
-	          # - shadowJar 输出（EcoEnchants-*-all.jar）：EcoEnchants 代码+配置+libreforge loader
-	          #
-	          # 运行时 loader 通过 getResourceAsStream("libreforge-{version}-shadow.jar")
-	          # 从插件 jar 中提取嵌入的 libreforge 框架 jar，加载为独立的 libreforge 插件。
-	          # 因此需要把 libreforge shadow jar 作为嵌入文件添加到插件 jar 的根目录。
-	          PLUGIN_JAR=$(find build/libs -name "*-all.jar" -type f | head -1)
-	          LOADER_JAR=$(find build/libreforge-relocated -name "libreforge-*-shadow.jar" -type f | head -1)
-	          echo "插件 jar: $PLUGIN_JAR"
-	          echo "加载器 jar: $LOADER_JAR"
-	          # 以插件 jar 为基础，添加嵌入的 libreforge jar
-	          cp "$PLUGIN_JAR" EcoEnchants.jar
-	          cd "$(dirname "$LOADER_JAR")"
-	          LOADER_NAME=$(basename "$LOADER_JAR")
-	          zip -q "$GITHUB_WORKSPACE/EcoEnchants.jar" "$LOADER_NAME"
-	          cd "$GITHUB_WORKSPACE"
-	          echo ">>> 验证内容："
-	          echo "嵌入 jar:" && unzip -l EcoEnchants.jar | grep "libreforge.*shadow.jar"
-	          echo "EcoEnchants 类数量: $(unzip -l EcoEnchants.jar | grep -c 'ecoenchants')"
-	          echo "enchants 配置数量: $(unzip -l EcoEnchants.jar | grep -c 'enchants/')"
-	          echo "plugin.yml:" && unzip -p EcoEnchants.jar plugin.yml | head -5
-	          ls -lh EcoEnchants.jar
-	      - name: Collect build info
-	        id: info
-	        run: |
-	          VERSION=$(grep "^version=" gradle.properties | cut -d'=' -f2)
-	          COMMIT=$(git rev-parse --short HEAD)
-	          DATE=$(date +'%Y-%m-%d')
-	          # 检查是否已存在同 tag 的 Release，若存在则追加 -N 后缀
-	          BASE_TAG="v${VERSION}-${COMMIT}"
-	          TAG="$BASE_TAG"
-	          N=1
-	          while gh release view "$TAG" >/dev/null 2>&1; do
-	            TAG="${BASE_TAG}-${N}"
-	            N=$((N+1))
-	          done
-	          echo "version=$VERSION" >> $GITHUB_OUTPUT
-	          echo "commit=$COMMIT" >> $GITHUB_OUTPUT
-	          echo "date=$DATE" >> $GITHUB_OUTPUT
-	          echo "tag=$TAG" >> $GITHUB_OUTPUT
-	        env:
-	          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-	      - name: Upload build artifact
-	        uses: actions/upload-artifact@v4
-	        with:
-	          name: EcoEnchants-${{ steps.info.outputs.version }}-${{ steps.info.outputs.commit }}
-	          path: EcoEnchants.jar
-	          retention-days: 90
-	      - name: Create Release
-	        uses: softprops/action-gh-release@v2
-	        with:
-	          tag_name: ${{ steps.info.outputs.tag }}
-	          name: EcoEnchants ${{ steps.info.outputs.version }} (${{ steps.info.outputs.date }})
-	          body: |
-	            ## EcoEnchants 完整构建
-	            从上游仓库 [Auxilor/EcoEnchants](https://github.com/Auxilor/EcoEnchants) 自动构建。
-	            ### 信息
-	            - **版本**: ${{ steps.info.outputs.version }}
-	            - **上游 Commit**: ${{ steps.info.outputs.commit }}
-	            - **构建时间**: ${{ steps.info.outputs.date }}
-	            - **Tag**: ${{ steps.info.outputs.tag }}
-	            ### 使用方法
-	            1. 下载 `EcoEnchants.jar` 文件
-	            2. 将其放入 Minecraft 服务器的 `plugins/` 文件夹
-	            3. 重启服务器
-	            ### 支持的服务端版本
-	            - 1.21.8 / 1.21.10 / 1.21.11
-	            - 26.1.1 / 26.1.2 / 26.2
-	            ### 说明
-	            此 jar 内嵌了完整的 libreforge 框架，运行时 loader 会自动提取并加载。
-	            同时需要安装 [eco](https://modrinth.com/plugin/eco) 插件作为前置依赖。
-	          files: |
-	            EcoEnchants.jar
-	          prerelease: false
-	          make_latest: false
-	        env:
-	          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+name: Build EcoEnchants
+on:
+  # 每周一北京时间凌晨 3 点 17 分自动触发（UTC 周日 19:17）
+  # 分钟错开整点，避免 GitHub 定时任务高峰期延迟或丢失
+  schedule:
+    - cron: '17 19 * * 0'
+  # 支持手动触发
+  workflow_dispatch:
+permissions:
+  contents: write  # 创建 Release 需要写权限
+# 防止定时触发与手动触发同时运行产生竞争
+concurrency:
+  group: ecoenchants-build
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout upstream EcoEnchants
+        uses: actions/checkout@v4
+        with:
+          repository: Auxilor/EcoEnchants
+          ref: master
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Build
+        run: |
+          chmod +x ./gradlew
+          # 使用 assemble 而非 build：
+          # build = assemble（打包）+ check（测试），上游的测试代码
+          # 因依赖 SNAPSHOT 更新而编译失败，跳过测试编译即可正常出包，
+          # 产物与正常构建完全一致（测试代码不参与打包）。
+          ./gradlew assemble libreforgeJar --no-daemon --console=plain --full-stacktrace
+      - name: Assemble complete plugin jar
+        run: |
+          # EcoEnchants 使用 libreforge 加载器分发模型：
+          # - libreforgeJar 输出（libreforge-*-shadow.jar）：libreforge 框架的 shadow jar
+          # - shadowJar 输出（EcoEnchants-*-all.jar）：EcoEnchants 代码+配置+libreforge loader
+          #
+          # 运行时 loader 通过 getResourceAsStream("libreforge-{version}-shadow.jar")
+          # 从插件 jar 中提取嵌入的 libreforge 框架 jar，加载为独立的 libreforge 插件。
+          # 因此需要把 libreforge shadow jar 作为嵌入文件添加到插件 jar 的根目录。
+          PLUGIN_JAR=$(find build/libs -name "*-all.jar" -type f | head -1)
+          LOADER_JAR=$(find build/libreforge-relocated -name "libreforge-*-shadow.jar" -type f | head -1)
+          echo "插件 jar: $PLUGIN_JAR"
+          echo "加载器 jar: $LOADER_JAR"
+          # 以插件 jar 为基础，添加嵌入的 libreforge jar
+          cp "$PLUGIN_JAR" EcoEnchants.jar
+          cd "$(dirname "$LOADER_JAR")"
+          LOADER_NAME=$(basename "$LOADER_JAR")
+          zip -q "$GITHUB_WORKSPACE/EcoEnchants.jar" "$LOADER_NAME"
+          cd "$GITHUB_WORKSPACE"
+          echo ">>> 验证内容："
+          echo "嵌入 jar:" && unzip -l EcoEnchants.jar | grep "libreforge.*shadow.jar"
+          echo "EcoEnchants 类数量: $(unzip -l EcoEnchants.jar | grep -c 'ecoenchants')"
+          echo "enchants 配置数量: $(unzip -l EcoEnchants.jar | grep -c 'enchants/')"
+          echo "plugin.yml:" && unzip -p EcoEnchants.jar plugin.yml | head -5
+          ls -lh EcoEnchants.jar
+      - name: Collect build info
+        id: info
+        run: |
+          VERSION=$(grep "^version=" gradle.properties | cut -d'=' -f2)
+          COMMIT=$(git rev-parse --short HEAD)
+          DATE=$(date +'%Y-%m-%d')
+          # 检查是否已存在同 tag 的 Release，若存在则追加 -N 后缀
+          BASE_TAG="v${VERSION}-${COMMIT}"
+          TAG="$BASE_TAG"
+          N=1
+          while gh release view "$TAG" >/dev/null 2>&1; do
+            TAG="${BASE_TAG}-${N}"
+            N=$((N+1))
+          done
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "commit=$COMMIT" >> $GITHUB_OUTPUT
+          echo "date=$DATE" >> $GITHUB_OUTPUT
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EcoEnchants-${{ steps.info.outputs.version }}-${{ steps.info.outputs.commit }}
+          path: EcoEnchants.jar
+          retention-days: 90
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.info.outputs.tag }}
+          name: EcoEnchants ${{ steps.info.outputs.version }} (${{ steps.info.outputs.date }})
+          body: |
+            ## EcoEnchants 完整构建
+            从上游仓库 [Auxilor/EcoEnchants](https://github.com/Auxilor/EcoEnchants) 自动构建。
+            ### 信息
+            - **版本**: ${{ steps.info.outputs.version }}
+            - **上游 Commit**: ${{ steps.info.outputs.commit }}
+            - **构建时间**: ${{ steps.info.outputs.date }}
+            - **Tag**: ${{ steps.info.outputs.tag }}
+            ### 使用方法
+            1. 下载 `EcoEnchants.jar` 文件
+            2. 将其放入 Minecraft 服务器的 `plugins/` 文件夹
+            3. 重启服务器
+            ### 支持的服务端版本
+            - 1.21.8 / 1.21.10 / 1.21.11
+            - 26.1.1 / 26.1.2 / 26.2
+            ### 说明
+            此 jar 内嵌了完整的 libreforge 框架，运行时 loader 会自动提取并加载。
+            同时需要安装 [eco](https://modrinth.com/plugin/eco) 插件作为前置依赖。
+          files: |
+            EcoEnchants.jar
+          prerelease: false
+          make_latest: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
